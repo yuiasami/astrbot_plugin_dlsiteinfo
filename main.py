@@ -1,24 +1,128 @@
-from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
-from astrbot.api.star import Context, Star, register
+import os
+import re
+import tempfile
+
+import aiohttp
+from astrbot.api.event import filter, AstrMessageEvent
+from astrbot.api.star import Context, Star
 from astrbot.api import logger
 
-@register("helloworld", "YourName", "一个简单的 Hello World 插件", "1.0.0")
-class MyPlugin(Star):
+# 从同目录下的 dlsite_scraper 模块导入异步抓取函数
+from .dlsite_scraper import get_dlsite_info
+
+
+class DlsiteInfoPlugin(Star):
+    """DLsite 音声数据爬取插件 —— 监听消息中的 RJ 号并自动返回作品元数据"""
+
     def __init__(self, context: Context):
         super().__init__(context)
 
-    async def initialize(self):
-        """可选择实现异步的插件初始化方法，当实例化该插件类之后会自动调用该方法。"""
+    # 匹配 RJ（大小写均可）+ 8位或6位数字，且后面不能紧跟数字（防止误匹配更长的数字串）
+    _RJ_PATTERN = re.compile(r'RJ(\d{8}|\d{6})(?!\d)', re.IGNORECASE)
 
-    # 注册指令的装饰器。指令名为 helloworld。注册成功后，发送 `/helloworld` 就会触发这个指令，并回复 `你好, {user_name}!`
-    @filter.command("helloworld")
-    async def helloworld(self, event: AstrMessageEvent):
-        """这是一个 hello world 指令""" # 这是 handler 的描述，将会被解析方便用户了解插件内容。建议填写。
-        user_name = event.get_sender_name()
-        message_str = event.message_str # 用户发的纯文本消息字符串
-        message_chain = event.get_messages() # 用户所发的消息的消息链 # from astrbot.api.message_components import *
-        logger.info(message_chain)
-        yield event.plain_result(f"Hello, {user_name}, 你发了 {message_str}!") # 发送一条纯文本消息
+    # ------------------------------------------------------------------
+    # 元数据格式化
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _format_metadata(metadata: dict, include_cover: bool) -> str:
+        """将元数据字典格式化为可读文本。include_cover 控制是否附带封面链接。"""
+        lines: list[str] = [
+            f"{metadata['rjcode']}  {metadata['work_name']}",
+            f"社团: {metadata['maker_name']}",
+            f"发售日: {metadata['release_date']}",
+        ]
+        if metadata['series_name']:
+            lines.append(f"系列: {metadata['series_name']}")
+        if metadata['age_category']:
+            lines.append(f"年龄限制: {metadata['age_category']}")
+        if metadata['tags']:
+            lines.append(f"标签: {', '.join(metadata['tags'][:10])}")
+        if metadata['cvs']:
+            lines.append(f"声优: {', '.join(metadata['cvs'])}")
+        rating_str = f"{metadata['rating']:.1f}" if metadata['rating'] else "暂无"
+        lines.append(f"评分: {rating_str} / 5.0 ({metadata['rating_count']} 人评价)")
+        lines.append(
+            f"价格: {metadata['price_cny']:.2f} CNY / ¥{metadata['price_jpy']:,} JPY"
+        )
+        if include_cover and metadata.get('cover_url'):
+            lines.append(f"封面:")
+        return '\n'.join(lines)
+
+    # ------------------------------------------------------------------
+    # 封面图片下载
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _download_cover(url: str) -> str | None:
+        """异步下载封面图片到临时文件，成功返回文件路径，失败返回 None。"""
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url) as resp:
+                    if resp.status == 200:
+                        fd, path = tempfile.mkstemp(suffix='.jpg')
+                        with os.fdopen(fd, 'wb') as f:
+                            f.write(await resp.read())
+                        return path
+        except Exception as e:
+            logger.error(f"[DLsite] 下载封面图片失败: {e}")
+        return None
+
+    # ------------------------------------------------------------------
+    # 消息监听
+    # ------------------------------------------------------------------
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_rj_message(self, event: AstrMessageEvent):
+        """监听所有文本消息，检测 RJ 号并抓取 DLsite 元数据"""
+        message_str = event.message_str
+
+        # 正则检测消息中是否包含合法的 RJ 号
+        match = self._RJ_PATTERN.search(message_str)
+        if not match:
+            return
+
+        rj_code = 'RJ' + match.group(1)
+        logger.info(f"[DLsite] 检测到 RJ 号: {rj_code}")
+
+        # 抓取元数据
+        try:
+            metadata = await get_dlsite_info(rj_code)
+        except Exception as e:
+            logger.error(f"[DLsite] 获取元数据失败 ({rj_code}): {e}")
+            yield event.plain_result(
+                f"获取 {rj_code} 的元数据失败，请检查 RJ 号是否正确或稍后重试。"
+            )
+            return
+
+        age = metadata.get('age_category', '')
+        is_r18 = (age == 'R18')
+
+        cover_path: str | None = None
+
+        # 非 R18 作品：下载封面图片并发送
+        if not is_r18 and metadata.get('cover_url'):
+            cover_path = await self._download_cover(metadata['cover_url'])
+            if cover_path:
+                yield event.image_result(cover_path)
+
+        # 构造文本消息（R18 不含封面链接）
+        text = self._format_metadata(metadata, include_cover=not is_r18)
+        if is_r18:
+            text += '\nR18 作品不发送封面图片'
+        yield event.plain_result(text)
+
+        # 清理临时封面文件
+        if cover_path and os.path.exists(cover_path):
+            try:
+                os.remove(cover_path)
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------
+    # 生命周期
+    # ------------------------------------------------------------------
 
     async def terminate(self):
-        """可选择实现异步的插件销毁方法，当插件被卸载/停用时会调用。"""
+        """插件卸载/停用时调用"""
+        pass
