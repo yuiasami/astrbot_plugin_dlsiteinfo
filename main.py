@@ -3,6 +3,7 @@ import re
 import tempfile
 
 import aiohttp
+import astrbot.api.message_components as Comp
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star
 from astrbot.api import logger
@@ -46,7 +47,7 @@ class DlsiteInfoPlugin(Star):
             f"价格: {metadata['price_cny']:.2f} CNY / ¥{metadata['price_jpy']:,} JPY"
         )
         if include_cover and metadata.get('cover_url'):
-            lines.append(f"封面:")
+            lines.append(f"封面: {metadata['cover_url']}")
         return '\n'.join(lines)
 
     # ------------------------------------------------------------------
@@ -97,20 +98,26 @@ class DlsiteInfoPlugin(Star):
 
         age = metadata.get('age_category', '')
         is_r18 = (age == 'R18')
-
-        cover_path: str | None = None
-
-        # 非 R18 作品：下载封面图片并发送
-        if not is_r18 and metadata.get('cover_url'):
-            cover_path = await self._download_cover(metadata['cover_url'])
-            if cover_path:
-                yield event.image_result(cover_path)
-
-        # 构造文本消息（R18 不含封面链接）
         text = self._format_metadata(metadata, include_cover=not is_r18)
         if is_r18:
             text += '\nR18 作品不发送封面图片'
-        yield event.plain_result(text)
+
+        cover_path: str | None = None
+
+        # 非 R18 作品：下载封面图片，与文字合并为一条消息发送
+        if not is_r18 and metadata.get('cover_url'):
+            cover_path = await self._download_cover(metadata['cover_url'])
+            if cover_path:
+                # 使用消息链将图片和文字合并到一条消息中
+                chain = [
+                    Comp.Image.fromFileSystem(cover_path),
+                    Comp.Plain(text),
+                ]
+                yield event.chain_result(chain)
+            else:
+                yield event.plain_result(text)
+        else:
+            yield event.plain_result(text)
 
         # 清理临时封面文件
         if cover_path and os.path.exists(cover_path):
