@@ -47,7 +47,7 @@ class DlsiteInfoPlugin(Star):
             f"价格: {metadata['price_cny']:.2f} CNY / ¥{metadata['price_jpy']:,} JPY"
         )
         if include_cover and metadata.get('cover_url'):
-            lines.append(f"封面: {metadata['cover_url']}")
+            lines.append(f"封面:")
         return '\n'.join(lines)
 
     # ------------------------------------------------------------------
@@ -110,8 +110,8 @@ class DlsiteInfoPlugin(Star):
             if cover_path:
                 # 使用消息链将图片和文字合并到一条消息中
                 chain = [
-                    Comp.Image.fromFileSystem(cover_path),
                     Comp.Plain(text),
+                    Comp.Image.fromFileSystem(cover_path),
                 ]
                 yield event.chain_result(chain)
             else:
