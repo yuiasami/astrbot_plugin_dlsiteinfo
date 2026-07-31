@@ -1,5 +1,3 @@
-# astrbot_plugin_dlsiteinfo
-
 DLsite 音声数据爬取插件 —— 自动识别聊天中的 RJ 号并返回作品元数据。
 
 ## 功能
