@@ -6,7 +6,7 @@ import aiohttp
 import astrbot.api.message_components as Comp
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star
-from astrbot.api import logger
+from astrbot.api import logger, AstrBotConfig
 
 # 从同目录下的 dlsite_scraper 模块导入异步抓取函数
 from .dlsite_scraper import get_dlsite_info
@@ -15,8 +15,9 @@ from .dlsite_scraper import get_dlsite_info
 class DlsiteInfoPlugin(Star):
     """DLsite 音声数据爬取插件 —— 监听消息中的 RJ 号并自动返回作品元数据"""
 
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
+        self.config = config
 
     # 匹配 RJ（大小写均可）+ 8位或6位数字，且后面不能紧跟数字（防止误匹配更长的数字串）
     _RJ_PATTERN = re.compile(r'RJ(\d{8}|\d{6})(?!\d)', re.IGNORECASE)
@@ -98,14 +99,16 @@ class DlsiteInfoPlugin(Star):
 
         age = metadata.get('age_category', '')
         is_r18 = (age == 'R18')
-        text = self._format_metadata(metadata, include_cover=not is_r18)
-        if is_r18:
+        show_r18_cover = bool(self.config.get('r18_show_cover', False))
+        include_cover = (not is_r18) or show_r18_cover
+        text = self._format_metadata(metadata, include_cover=include_cover)
+        if is_r18 and not show_r18_cover:
             text += '\nR18 作品不发送封面图片'
 
         cover_path: str | None = None
 
-        # 非 R18 作品：下载封面图片，与文字合并为一条消息发送
-        if not is_r18 and metadata.get('cover_url'):
+        # 允许发送封面时：下载封面图片，与文字合并为一条消息发送
+        if include_cover and metadata.get('cover_url'):
             cover_path = await self._download_cover(metadata['cover_url'])
             if cover_path:
                 # 使用消息链将图片和文字合并到一条消息中

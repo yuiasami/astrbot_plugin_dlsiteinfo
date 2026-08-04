@@ -1,0 +1,8 @@
+{
+  "r18_show_cover": {
+    "description": "R18 作品是否显示封面图片",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后，查询到 R18 分级作品时也会像其他作品一样发送封面图片。默认关闭。"
+  }
+}
