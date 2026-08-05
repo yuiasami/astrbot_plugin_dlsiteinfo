@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.0 (2026-08-05)
+
+### Changed
+- 重构展示层：将字段开关、年龄分级文案、榜单/价格/评分渲染等格式化逻辑从 `main.py` 抽离至独立的 `formatter.py`，`main.py` 收敛为纯事件驱动骨架，降低耦合、便于维护
+- 统一 RJ 号匹配正则：插件与爬虫共用 `Dlsite.RJCODE_PATTERN`，消除两处定义不一致的潜在漂移
+
+### Fixed
+- 修复 `_handle_rj` 中宽泛的 `except Exception` 吞掉编程错误的问题：按「非法输入 / 404 作品不存在 / 网络错误 / 内部错误」分级处理，内部错误记录完整堆栈，不再被伪装成 RJ 号错误反馈给用户
+
+### Added
+- 新增插件配置项 `sleep_interval`（默认 3 秒）：控制每次请求 DLsite API 前的等待时间，用于礼貌限速，可在设置页面调整或设为 0 关闭
+- `Scraper.fetch_bytes()`：复用爬虫 HTTP 会话下载二进制内容（如封面图片），避免每次下载新建会话
+
+### Removed
+- 移除 `dlsite_scraper.py` 中独立运行的 CLI 入口（`argparse`/`main()`）、`NoCacheScraper`、`get_dlsite_info()` 便捷函数及脚本目录遮蔽标准库的兼容逻辑，该模块现仅作为插件内部模块使用
+
 ## v1.1.0 (2026-08-05)
 
 ### Added

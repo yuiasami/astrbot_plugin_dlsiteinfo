@@ -5,6 +5,12 @@
     "default": false,
     "hint": "开启后，查询到 R18 分级作品时也会像其他作品一样发送封面图片。默认关闭。"
   },
+  "sleep_interval": {
+    "description": "每次请求 DLsite API 前的等待秒数",
+    "type": "float",
+    "default": 3,
+    "hint": "礼貌限速，避免请求过快被 DLsite 限制。设为 0 可关闭限速（不推荐）。"
+  },
   "show_maker": {
     "description": "显示社团",
     "type": "bool",

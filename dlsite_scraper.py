@@ -1,42 +1,15 @@
-#!/usr/bin/env python3
-"""
-DLsite 作品元数据爬虫 — 整合版
-输入 RJ 号，自动返回对应的元数据 (JSON 格式)。
-
-用法:
-    python dlsite_scraper.py <RJCODE> [options]
-
-示例:
-    python dlsite_scraper.py RJ01001576
-    python dlsite_scraper.py RJ01001576 --locale ja_jp
-    python dlsite_scraper.py RJ01001576 --no-cache --pretty
-
-依赖:
-    pip install aiohttp peewee
-"""
-
-import sys
-import os
-
-# ---------------------------------------------------------------------------
-# 修复: 当脚本所在目录包含 locale.py / enum.py 等与标准库同名的文件时，
-# 它们会遮蔽 stdlib 模块，导致 argparse 等内部逻辑崩溃。
-# 这里把脚本自身目录从 sys.path 最前面移除，避免遮蔽。
-# ---------------------------------------------------------------------------
-_script_dir = os.path.dirname(os.path.abspath(__file__))
-if sys.path and os.path.abspath(sys.path[0]) == _script_dir:
-    sys.path.pop(0)
+"""DLsite 作品元数据爬虫模块，供 AstrBot 插件调用。"""
 
 import asyncio
 import json
+import os
 import re
-import argparse
 from enum import Enum
-from typing import Optional, Final, TypedDict
+from typing import Final, Optional, TypedDict
 from urllib.request import getproxies
 
 import aiohttp
-from peewee import SqliteDatabase, Model, CharField, TextField
+from peewee import CharField, Model, SqliteDatabase, TextField
 
 
 # ============================================================================
@@ -300,6 +273,12 @@ class Scraper:
         await asyncio.sleep(self._sleep_interval)
         return product_info
 
+    async def fetch_bytes(self, url: str) -> bytes:
+        """下载指定 URL 的二进制内容（复用本爬虫的 HTTP 会话）。"""
+        async with self._session.get(url, proxy=self._proxy) as resp:
+            resp.raise_for_status()
+            return await resp.read()
+
     async def close(self):
         """关闭 aiohttp session。"""
         await self._session.close()
@@ -512,136 +491,3 @@ class CachedScraper(Scraper):
             metadata=json.dumps(metadata, indent=2, ensure_ascii=False),
         )
         return metadata
-
-
-class NoCacheScraper(Scraper):
-    """不使用缓存的爬虫 (直接调 API，不依赖 peewee/SQLite)"""
-    pass  # 完全继承 Scraper，不做任何缓存操作
-
-
-# ============================================================================
-# 9. 供外部调用的便捷异步函数
-# ============================================================================
-
-async def get_dlsite_info(rj_code: str) -> WorkMetadata:
-    """供 AstrBot 插件调用的便捷函数：根据 RJ 号获取作品元数据。
-
-    每次直接请求 API，不使用缓存。
-
-    Args:
-        rj_code: RJ 号，如 'RJ123456' 或 'RJ12345678'（大小写不敏感）
-
-    Returns:
-        WorkMetadata 字典，由调用方自行格式化。
-    """
-    scraper = NoCacheScraper(locale=Locale.zh_cn)
-    try:
-        metadata = await scraper.scrape_metadata(rj_code)
-    finally:
-        await scraper.close()
-    return metadata
-
-
-# ============================================================================
-# 10. CLI 入口
-# ============================================================================
-
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog='dlsite_scraper',
-        description='DLsite 作品元数据爬虫 — 输入 RJ 号，返回 JSON 格式的元数据',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog='''
-示例:
-    python dlsite_scraper.py RJ01001576
-    python dlsite_scraper.py RJ01001576 --locale ja_jp
-    python dlsite_scraper.py RJ01001576 --pretty
-    python dlsite_scraper.py RJ01001576 --no-cache --pretty
-        ''',
-    )
-    parser.add_argument(
-        'rjcode',
-        help='作品 RJ 号 (如 RJ01001576)，也支持 BJ/VJ 前缀',
-    )
-    parser.add_argument(
-        '--locale', '-l',
-        default='zh_cn',
-        choices=[e.value for e in Locale],
-        help='API 请求使用的语言区域 (默认: zh_cn)',
-    )
-    parser.add_argument(
-        '--pretty', '-p',
-        action='store_true',
-        help='美化 JSON 输出 (带缩进)',
-    )
-    parser.add_argument(
-        '--no-cache', '-n',
-        action='store_true',
-        help='不使用缓存，每次都直接请求 API',
-    )
-    parser.add_argument(
-        '--raw', '-r',
-        action='store_true',
-        help='输出原始 product_info JSON（方便查看 API 返回了哪些字段）',
-    )
-    parser.add_argument(
-        '--timeout', '-t',
-        type=int,
-        default=10,
-        help='HTTP 请求超时秒数 (默认: 10)',
-    )
-    parser.add_argument(
-        '--sleep', '-s',
-        type=float,
-        default=3,
-        help='两次请求之间的等待间隔秒数 (默认: 3)',
-    )
-    return parser
-
-
-async def _main_async(args):
-    locale = Locale(args.locale)
-    scraper_cls = NoCacheScraper if args.no_cache else CachedScraper
-    scraper = scraper_cls(
-        locale=locale,
-        connect_timeout=args.timeout,
-        read_timeout=args.timeout,
-        sleep_interval=args.sleep,
-    )
-
-    try:
-        if args.raw:
-            result = await scraper.scrape_raw(args.rjcode)
-        else:
-            result = await scraper.scrape_metadata(args.rjcode)
-    finally:
-        await scraper.close()
-
-    return result
-
-
-def main(argv: Optional[list[str]] = None):
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-
-    try:
-        result = asyncio.run(_main_async(args))
-    except ValueError as e:
-        print(f'[错误] {e}', file=sys.stderr)
-        sys.exit(1)
-    except aiohttp.ClientResponseError as e:
-        print(f'[错误] HTTP {e.status}: 作品不存在或无法访问 ({args.rjcode})', file=sys.stderr)
-        sys.exit(1)
-    except aiohttp.ClientError as e:
-        print(f'[错误] 网络请求失败: {e}', file=sys.stderr)
-        sys.exit(1)
-    except Exception as e:
-        print(f'[错误] 未知错误: {type(e).__name__}: {e}', file=sys.stderr)
-        sys.exit(1)
-
-    indent = 2 if args.pretty else None
-    print(json.dumps(result, indent=indent, ensure_ascii=False))
-
-
-if __name__ == '__main__':
-    main()

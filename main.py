@@ -1,166 +1,129 @@
+import asyncio
 import os
 import re
 import tempfile
+from collections.abc import AsyncGenerator
+from typing import Any
 
 import aiohttp
-import astrbot.api.message_components as Comp
-from astrbot.api.event import filter, AstrMessageEvent
-from astrbot.api.star import Context, Star
-from astrbot.api import logger, AstrBotConfig
+from pydantic import BaseModel, field_validator
 
-# 从同目录下的 dlsite_scraper 模块导入异步抓取函数
-from .dlsite_scraper import get_dlsite_info
+import astrbot.api.message_components as Comp
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.star import Context, Star
+
+from .dlsite_scraper import Dlsite, Locale, Scraper
+from .formatter import format_metadata
+
+
+class Config(BaseModel):
+    """插件配置数据类，字段与 _conf_schema.json 一一对应且默认值保持一致。
+
+    _conf_schema.json 驱动 WebUI 设置界面；本类仅用于在代码中类型化地读取配置。
+    """
+
+    show_cover: bool = True
+    r18_show_cover: bool = False
+    show_maker: bool = True
+    show_work_type: bool = True
+    show_release_date: bool = True
+    show_series: bool = True
+    show_age: bool = True
+    show_tags: bool = True
+    show_cvs: bool = True
+    show_rating: bool = True
+    show_price: bool = True
+    show_scenario: bool = False
+    show_illust: bool = False
+    show_file_format: bool = False
+    show_file_size: bool = False
+    show_rank: bool = False
+    show_options: bool = False
+    show_intro: bool = False
+    # 请求 DLsite API 前的等待秒数，用于礼貌限速
+    sleep_interval: float = 3.0
+
+    @field_validator('sleep_interval')
+    @classmethod
+    def _clamp_sleep_interval(cls, v: float) -> float:
+        """限速等待时间不允许为负。"""
+        return max(v, 0.0)
 
 
 class DlsiteInfoPlugin(Star):
     """DLsite 音声数据爬取插件 —— 监听消息中的 RJ 号并自动返回作品元数据"""
 
+    # 复用 scraper 中已定义的 RJ 号匹配规则（6/8 位数字），避免两处正则漂移
+    _RJ_PATTERN = Dlsite.RJCODE_PATTERN
+
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
-        self.config = config
+        self.config = Config.model_validate(config or {})
+        # 复用同一个 HTTP 会话，避免每次查询都新建/销毁 ClientSession
+        self.scraper = Scraper(
+            locale=Locale.zh_cn,
+            sleep_interval=self.config.sleep_interval,
+        )
 
-    # 匹配 RJ（大小写均可）+ 8位或6位数字，且后面不能紧跟数字（防止误匹配更长的数字串）
-    _RJ_PATTERN = re.compile(r'RJ(\d{8}|\d{6})(?!\d)', re.IGNORECASE)
-
-    # ------------------------------------------------------------------
-    # 元数据格式化
-    # ------------------------------------------------------------------
-
-    # 年龄分级码 → 展示文案
-    _AGE_LABELS = {'GEN': '全年龄', 'R15': 'R15', 'R18': 'R18'}
-
-    # 各字段开关对应的配置键、展示标签与取值方式
-    _FIELD_TOGGLES = (
-        ('show_maker', '社团', 'maker_name', str),
-        ('show_work_type', '作品类型', 'work_type', str),
-        ('show_release_date', '发售日', 'release_date', str),
-        ('show_series', '系列', 'series_name', str),
-        ('show_age', '年龄限制', 'age_category', str),
-        ('show_tags', '标签', 'tags', list),
-        ('show_cvs', '声优', 'cvs', list),
-        ('show_rating', '评分', 'rating', 'rating'),
-        ('show_price', '价格', 'price', 'price'),
-        ('show_scenario', '剧本', 'scenario', list),
-        ('show_illust', '插画', 'illust', list),
-        ('show_file_format', '文件格式', 'file_format', str),
-        ('show_file_size', '文件大小', 'file_size', str),
-        ('show_rank', '排名', 'rank', 'rank'),
-        ('show_options', '作品特性', 'options', list),
-        ('show_intro', '简介', 'intro', str),
-    )
-
-    @staticmethod
-    def _format_rank(metadata: dict) -> str:
-        """拼接非零的榜单排名，如 '综合榜 #190 周榜 #1 月榜 #1 年榜 #31'。"""
-        parts = []
-        for key, label in (
-            ('rank_total', '综合'),
-            ('rank_week', '周'),
-            ('rank_month', '月'),
-            ('rank_year', '年'),
-        ):
-            value = metadata.get(key) or 0
-            if value:
-                parts.append(f"{label}榜 #{value}")
-        return ' '.join(parts)
-
-    @staticmethod
-    def _format_field(config, metadata: dict, toggle: str, label: str, key: str, kind) -> str | None:
-        """根据开关与数据生成一行文本；数据缺失或为空时返回 None。"""
-        if not config.get(toggle, True):
-            return None
-
-        if kind is list:
-            values = metadata.get(key) or []
-            if not values:
-                return None
-            return f"{label}: {', '.join(values[:10])}"
-        if kind == 'rating':
-            rating = metadata.get('rating') or 0
-            rating_str = f"{rating:.1f}" if rating else "暂无"
-            return f"{label}: {rating_str} / 5.0 ({metadata.get('rating_count', 0)} 人评价)"
-        if kind == 'price':
-            price_jpy = metadata.get('price_jpy') or 0
-            price_cny = metadata.get('price_cny') or 0
-            return f"{label}: {price_cny:.2f} CNY / ¥{price_jpy:,} JPY"
-        if kind == 'rank':
-            rank_str = DlsiteInfoPlugin._format_rank(metadata)
-            return f"{label}: {rank_str}" if rank_str else None
-
-        value = metadata.get(key) or ''
-        if not value:
-            return None
-        if key == 'age_category':
-            value = DlsiteInfoPlugin._AGE_LABELS.get(value, value)
-        if key == 'intro' and len(value) > 100:
-            value = value[:100] + '…'
-        return f"{label}: {value}"
-
-    @staticmethod
-    def _format_metadata(metadata: dict, config, include_cover: bool) -> str:
-        """将元数据字典格式化为可读文本。include_cover 控制是否附带封面链接。"""
-        lines: list[str] = [f"{metadata['rjcode']}  {metadata['work_name']}"]
-        for toggle, label, key, kind in DlsiteInfoPlugin._FIELD_TOGGLES:
-            line = DlsiteInfoPlugin._format_field(config, metadata, toggle, label, key, kind)
-            if line:
-                lines.append(line)
-        if include_cover and metadata.get('cover_url'):
-            lines.append('封面:')
-        return '\n'.join(lines)
+    async def terminate(self):
+        """插件停用/重载时，关闭爬虫持有的 HTTP 会话。"""
+        await self.scraper.close()
 
     # ------------------------------------------------------------------
     # 封面图片下载
     # ------------------------------------------------------------------
 
-    @staticmethod
-    async def _download_cover(url: str) -> str | None:
-        """异步下载封面图片到临时文件，成功返回文件路径，失败返回 None。"""
+    async def _download_cover(self, url: str) -> str | None:
+        """复用爬虫会话下载封面图片到临时文件，成功返回文件路径，失败返回 None。"""
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url) as resp:
-                    if resp.status == 200:
-                        fd, path = tempfile.mkstemp(suffix='.jpg')
-                        with os.fdopen(fd, 'wb') as f:
-                            f.write(await resp.read())
-                        return path
+            data = await self.scraper.fetch_bytes(url)
+            fd, path = tempfile.mkstemp(suffix='.jpg')
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+            return path
         except Exception as e:
             logger.error(f"[DLsite] 下载封面图片失败: {e}")
-        return None
+            return None
 
     # ------------------------------------------------------------------
-    # 消息监听
+    # 消息监听与回复
     # ------------------------------------------------------------------
 
-    @filter.event_message_type(filter.EventMessageType.ALL)
-    async def on_rj_message(self, event: AstrMessageEvent):
-        """监听所有文本消息，检测 RJ 号并抓取 DLsite 元数据"""
-        message_str = event.message_str
+    async def _handle_rj(self, event: AstrMessageEvent, rj_code: str) -> AsyncGenerator[Any, None]:
+        """根据 RJ 号抓取元数据并生成回复（文字，可能附带封面图片）。"""
+        logger.info(f"[DLsite] 查询 RJ 号: {rj_code}")
 
-        # 正则检测消息中是否包含合法的 RJ 号
-        match = self._RJ_PATTERN.search(message_str)
-        if not match:
-            return
-
-        rj_code = 'RJ' + match.group(1)
-        logger.info(f"[DLsite] 检测到 RJ 号: {rj_code}")
-
-        # 抓取元数据
         try:
-            metadata = await get_dlsite_info(rj_code)
-        except Exception as e:
-            logger.error(f"[DLsite] 获取元数据失败 ({rj_code}): {e}")
-            yield event.plain_result(
-                f"获取 {rj_code} 的元数据失败，请检查 RJ 号是否正确或稍后重试。"
-            )
+            metadata = await self.scraper.scrape_metadata(rj_code)
+        except ValueError as e:
+            # 非法 RJ 号 → 用户输入问题，直接反馈
+            yield event.plain_result(str(e))
+            return
+        except aiohttp.ClientResponseError as e:
+            # 上游明确返回错误状态：404 即作品不存在
+            if e.status == 404:
+                yield event.plain_result(f"未找到 {rj_code} 对应的作品，请检查 RJ 号是否正确。")
+            else:
+                logger.warning(f"[DLsite] 上游请求失败 ({rj_code}): {e}")
+                yield event.plain_result(f"获取 {rj_code} 的元数据失败，请稍后重试。")
+            return
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            # 网络/上游问题 → 可重试
+            logger.warning(f"[DLsite] 获取元数据失败 ({rj_code}): {e}")
+            yield event.plain_result(f"获取 {rj_code} 的元数据失败，请稍后重试。")
+            return
+        except Exception:
+            # 编程错误：必须记录完整堆栈，避免伪装成网络问题
+            logger.exception(f"[DLsite] 处理 {rj_code} 时发生内部错误")
+            yield event.plain_result("查询时发生内部错误，请查看机器人日志。")
             return
 
         age = metadata.get('age_category', '')
         is_r18 = (age == 'R18')
-        show_cover = bool(self.config.get('show_cover', True))
-        show_r18_cover = bool(self.config.get('r18_show_cover', False))
-        include_cover = show_cover and ((not is_r18) or show_r18_cover)
-        text = self._format_metadata(metadata, self.config, include_cover=include_cover)
-        if is_r18 and not show_r18_cover:
+        include_cover = self.config.show_cover and ((not is_r18) or self.config.r18_show_cover)
+        text = format_metadata(metadata, self.config, include_cover=include_cover)
+        if is_r18 and not self.config.r18_show_cover:
             text += '\nR18作品默认不发送封面图片，如有需要可前往设置界面开启'
 
         cover_path: str | None = None
@@ -169,12 +132,10 @@ class DlsiteInfoPlugin(Star):
         if include_cover and metadata.get('cover_url'):
             cover_path = await self._download_cover(metadata['cover_url'])
             if cover_path:
-                # 使用消息链将图片和文字合并到一条消息中
-                chain = [
+                yield event.chain_result([
                     Comp.Plain(text),
                     Comp.Image.fromFileSystem(cover_path),
-                ]
-                yield event.chain_result(chain)
+                ])
             else:
                 yield event.plain_result(text)
         else:
@@ -187,10 +148,39 @@ class DlsiteInfoPlugin(Star):
             except OSError:
                 pass
 
-    # ------------------------------------------------------------------
-    # 生命周期
-    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_rj_command(event: AstrMessageEvent) -> bool:
+        """判断消息是否为 rj 主动指令的调用形式（被动监听据此跳过，避免重复回复）。"""
+        if not event.is_at_or_wake_command:
+            return False
+        message = re.sub(r'\s+', ' ', event.get_message_str().strip()).lower()
+        return message == 'rj' or message.startswith('rj ')
 
-    async def terminate(self):
-        """插件卸载/停用时调用"""
-        pass
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_rj_message(self, event: AstrMessageEvent):
+        """被动监听所有文本消息，检测 RJ 号并自动回复元数据。"""
+        if self._is_rj_command(event):
+            return
+
+        match = self._RJ_PATTERN.search(event.message_str.upper())
+        if not match:
+            return
+
+        rj_code = match.group()
+        async for result in self._handle_rj(event, rj_code):
+            yield result
+
+    @filter.command('rj')
+    async def rj_command(self, event: AstrMessageEvent, rjcode: str = ''):
+        """主动指令 /rj <RJ号>：强制查询指定作品。"""
+        code = rjcode.strip().upper()
+        if code and not code.startswith('RJ'):
+            code = 'RJ' + code
+        match = self._RJ_PATTERN.search(code)
+        if not match:
+            yield event.plain_result('请提供合法的 RJ 号，例如：/rj RJ01001576')
+            return
+
+        rj_code = match.group()
+        async for result in self._handle_rj(event, rj_code):
+            yield result
