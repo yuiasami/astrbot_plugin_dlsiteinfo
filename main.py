@@ -178,7 +178,7 @@ class DlsiteInfoPlugin(Star):
             code = 'RJ' + code
         match = self._RJ_PATTERN.search(code)
         if not match:
-            yield event.plain_result('请提供合法的 RJ 号，例如：/rj RJ01001576')
+            yield event.plain_result('请提供合法的 RJ 号，例如：/rj RJ381400')
             return
 
         rj_code = match.group()
