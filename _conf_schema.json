@@ -4,5 +4,107 @@
     "type": "bool",
     "default": false,
     "hint": "开启后，查询到 R18 分级作品时也会像其他作品一样发送封面图片。默认关闭。"
+  },
+  "show_maker": {
+    "description": "显示社团",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后不在查询结果中显示社团名称。"
+  },
+  "show_work_type": {
+    "description": "显示作品类型",
+    "type": "bool",
+    "default": true,
+    "hint": "显示作品类型，如「音声・ASMR」「漫画」「游戏」等。"
+  },
+  "show_release_date": {
+    "description": "显示发售日",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后不在查询结果中显示发售日期。"
+  },
+  "show_series": {
+    "description": "显示系列",
+    "type": "bool",
+    "default": true,
+    "hint": "有关联系列时显示系列名称。"
+  },
+  "show_age": {
+    "description": "显示年龄限制",
+    "type": "bool",
+    "default": true,
+    "hint": "显示年龄分级。"
+  },
+  "show_tags": {
+    "description": "显示标签",
+    "type": "bool",
+    "default": true,
+    "hint": "显示作品标签，最多展示前 10 个。"
+  },
+  "show_cvs": {
+    "description": "显示声优",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后不在查询结果中显示声优列表。"
+  },
+  "show_rating": {
+    "description": "显示评分",
+    "type": "bool",
+    "default": true,
+    "hint": "显示平均评分与评价人数。"
+  },
+  "show_price": {
+    "description": "显示价格",
+    "type": "bool",
+    "default": true,
+    "hint": "显示人民币与日元价格。"
+  },
+  "show_scenario": {
+    "description": "显示剧本",
+    "type": "bool",
+    "default": false,
+    "hint": "显示剧本作者名称。"
+  },
+  "show_illust": {
+    "description": "显示插画",
+    "type": "bool",
+    "default": false,
+    "hint": "显示插画师名称。"
+  },
+  "show_file_format": {
+    "description": "显示文件格式",
+    "type": "bool",
+    "default": false,
+    "hint": "显示文件格式，如 WAV、MP3 同梱 等。"
+  },
+  "show_file_size": {
+    "description": "显示文件大小",
+    "type": "bool",
+    "default": false,
+    "hint": "显示作品文件总大小，如 3.23GB。"
+  },
+  "show_rank": {
+    "description": "显示排名",
+    "type": "bool",
+    "default": false,
+    "hint": "显示综合/周/月/年榜排名（仅在存在时显示）。"
+  },
+  "show_options": {
+    "description": "显示作品特性",
+    "type": "bool",
+    "default": false,
+    "hint": "显示独占、原创作品等特性标签。"
+  },
+  "show_intro": {
+    "description": "显示简介",
+    "type": "bool",
+    "default": false,
+    "hint": "显示作品日文简介，自动截断到 100 字避免刷屏。"
+  },
+  "show_cover": {
+    "description": "显示封面图片",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后所有作品都不发送封面图片。"
   }
 }

@@ -160,6 +160,17 @@ class WorkMetadata(TypedDict):
     price_cny: float     # 人民币价格
     rating: float        # 平均评分 (1-5)
     rating_count: int    # 评分总人数
+    work_type: str       # 作品类型 (音声・ASMR / 漫画 / 游戏 等)
+    intro: str           # 作品简介
+    scenario: list[str]  # 剧本作者列表
+    illust: list[str]    # 插画师列表
+    file_format: str     # 文件格式 (WAV / MP3 等)
+    file_size: str       # 文件总大小 (如 3.23GB)
+    rank_total: int      # 综合榜排名
+    rank_week: int       # 周榜排名
+    rank_month: int      # 月榜排名
+    rank_year: int       # 年榜排名
+    options: list[str]   # 作品特性 (独占 / 原创作品 等)
 
 
 # ============================================================================
@@ -213,6 +224,18 @@ class WorkMetadataCache(Model):
 # ============================================================================
 # 6. 代理获取工具
 # ============================================================================
+
+def _format_size(num: int) -> str:
+    """将字节数格式化为可读字符串，如 3466657280 -> 3.23GB。"""
+    if not num:
+        return ''
+    size = float(num)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if size < 1024 or unit == 'TB':
+            return f'{size:.2f}{unit}' if unit != 'B' else f'{size:.0f}{unit}'
+        size /= 1024
+    return ''
+
 
 def _get_system_proxy() -> Optional[str]:
     """获取系统代理 URL，供 aiohttp 使用。"""
@@ -344,6 +367,17 @@ class Scraper:
             'price_cny': 0.0,
             'rating': 0.0,
             'rating_count': 0,
+            'work_type': '',
+            'intro': '',
+            'scenario': [],
+            'illust': [],
+            'file_format': '',
+            'file_size': '',
+            'rank_total': 0,
+            'rank_week': 0,
+            'rank_month': 0,
+            'rank_year': 0,
+            'options': [],
         }
 
         # 封面 URL
@@ -388,6 +422,49 @@ class Scraper:
         metadata['rating_count'] = total_votes
         if total_votes > 0:
             metadata['rating'] = round(total_score / total_votes, 2)
+
+        # 作品类型
+        metadata['work_type'] = product_info.get('work_type_string', '') or ''
+
+        # 简介
+        metadata['intro'] = product_info.get('intro_s', '') or ''
+
+        # 剧本作者 / 插画师
+        creaters = product_info.get('creaters') or {}
+        if isinstance(creaters, dict):
+            for key, target in (('scenario_by', 'scenario'), ('illust_by', 'illust')):
+                for item in creaters.get(key, []) or []:
+                    if isinstance(item, dict) and item.get('name'):
+                        metadata[target].append(item['name'])
+
+        # 文件格式 (WAV 等 + MP3同梱 等特殊格式)
+        file_type = product_info.get('file_type_string', '') or ''
+        file_type_special = product_info.get('file_type_special', '') or ''
+        metadata['file_format'] = '、'.join(
+            x for x in (file_type, file_type_special) if x
+        )
+
+        # 文件总大小 (优先使用 bytes 计算总量，兼容多分卷作品)
+        total_bytes = product_info.get('contents_file_size') or 0
+        if total_bytes:
+            metadata['file_size'] = _format_size(total_bytes)
+        else:
+            contents = product_info.get('contents') or []
+            if contents and isinstance(contents[0], dict):
+                metadata['file_size'] = contents[0].get('file_size_unit', '') or ''
+
+        # 排名
+        metadata['rank_total'] = product_info.get('rank_total') or 0
+        metadata['rank_week'] = product_info.get('rank_week') or 0
+        metadata['rank_month'] = product_info.get('rank_month') or 0
+        metadata['rank_year'] = product_info.get('rank_year') or 0
+
+        # 作品特性 (独占 / 原创作品 等)
+        work_options = product_info.get('work_options') or {}
+        if isinstance(work_options, dict):
+            for option in work_options.values():
+                if isinstance(option, dict) and option.get('name'):
+                    metadata['options'].append(option['name'])
 
         return metadata
 
