@@ -11,6 +11,12 @@
     "default": 3,
     "hint": "礼貌限速，避免请求过快被 DLsite 限制。设为 0 可关闭限速（不推荐）。"
   },
+  "subscription_check_interval_minutes": {
+    "description": "订阅价格检查间隔（分钟）",
+    "type": "int",
+    "default": 30,
+    "hint": "定时检查已订阅作品是否降价。建议设置为 30 至 60 分钟。"
+  },
   "show_maker": {
     "description": "显示社团",
     "type": "bool",

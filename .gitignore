@@ -206,3 +206,5 @@ marimo/_static/
 marimo/_lsp/
 # DLsite scraper cache
 cache.db
+subscriptions.db
+subscriptions.db-journal

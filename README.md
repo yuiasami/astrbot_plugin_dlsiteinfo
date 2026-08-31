@@ -10,6 +10,7 @@
 - **可配置的显示字段**：每个字段都有独立开关，可在插件设置页面自由组合
 - GEN 分级显示为「全年龄」；R18 作品默认不发送封面，可通过 `r18_show_cover` 单独开启
 - **可配置请求限速**：`sleep_interval` 控制每次请求 DLsite API 前的等待秒数
+- **订阅降价提醒**：按会话隔离订阅；作品降价时自动向原会话发送提醒，重启后订阅仍会恢复
 
 ## 安装
 
@@ -30,6 +31,7 @@ pydantic>=2.12.5
 | `show_cover` | bool | true | 是否发送封面图片（总开关） |
 | `r18_show_cover` | bool | false | R18 作品是否发送封面图片 |
 | `sleep_interval` | float | 3 | 每次请求 DLsite API 前的等待秒数（礼貌限速，设为 0 可关闭） |
+| `subscription_check_interval_minutes` | int | 30 | 订阅价格检查间隔（分钟），建议设置为 30 至 60 分钟 |
 | `show_maker` / `show_work_type` / `show_release_date` / `show_series` / `show_age` / `show_tags` / `show_cvs` / `show_rating` / `show_price` | bool | true | 常用字段显示开关 |
 | `show_scenario` / `show_illust` / `show_file_format` / `show_file_size` / `show_rank` / `show_options` / `show_intro` | bool | false | 进阶字段显示开关 |
 
@@ -57,6 +59,18 @@ RJ01001576 这个怎么样？
 
 不带参数或参数不合法时会返回用法提示。
 
+### 订阅降价提醒
+
+订阅仅属于发出指令的会话，不会被其他用户或群聊看到、取消或收到提醒。订阅数据保存在插件目录的本地 SQLite 文件中，插件重启后自动恢复检查。
+
+```
+/rjsubscribe RJ01001576      # 订阅作品并记录当前日元价格
+/rjunsubscribe RJ01001576    # 取消当前会话的订阅
+/rjsubscriptions             # 查看当前会话的订阅列表
+```
+
+当最新价格低于 DLsite 返回的 `official_price` 原价时，机器人会向订阅时的原会话发送降价提醒。订阅和提醒消息会同时展示当前 JPY 与 CNY 价格；列表中的“当前”价格为上次定时检查到的 JPY 缓存价格。
+
 ## 文件结构
 
 ```
@@ -64,6 +78,7 @@ astrbot_plugin_dlsitedata/
 ├── main.py              # 插件入口，消息监听与回复
 ├── formatter.py         # 元数据格式化（展示层）
 ├── dlsite_scraper.py    # DLsite 爬虫核心（API 请求、元数据解析）
+├── subscription_store.py # 订阅 SQLite 持久化
 ├── _conf_schema.json    # WebUI 设置面板的配置项定义
 ├── metadata.yaml        # AstrBot 插件元信息
 ├── requirements.txt     # 依赖声明

@@ -131,6 +131,7 @@ class WorkMetadata(TypedDict):
     cover_url: str       # 封面图片 URL
     price_jpy: int       # 日元价格
     price_cny: float     # 人民币价格
+    official_price_jpy: int  # 日元原价
     rating: float        # 平均评分 (1-5)
     rating_count: int    # 评分总人数
     work_type: str       # 作品类型 (音声・ASMR / 漫画 / 游戏 等)
@@ -344,6 +345,7 @@ class Scraper:
             'cover_url': '',
             'price_jpy': 0,
             'price_cny': 0.0,
+            'official_price_jpy': 0,
             'rating': 0.0,
             'rating_count': 0,
             'work_type': '',
@@ -389,6 +391,7 @@ class Scraper:
         currency_price = product_info.get('currency_price') or {}
         metadata['price_jpy'] = currency_price.get('JPY', 0)
         metadata['price_cny'] = currency_price.get('CNY', 0.0)
+        metadata['official_price_jpy'] = product_info.get('official_price', 0)
 
         # 评分 (加权平均)
         rate_detail = product_info.get('rate_count_detail') or {}

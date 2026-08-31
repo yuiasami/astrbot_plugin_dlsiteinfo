@@ -3,6 +3,8 @@ import os
 import re
 import tempfile
 from collections.abc import AsyncGenerator
+from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -15,6 +17,7 @@ from astrbot.api.star import Context, Star
 
 from .dlsite_scraper import Dlsite, Locale, Scraper
 from .formatter import format_metadata
+from .subscription_store import SubscriptionStore
 
 
 class Config(BaseModel):
@@ -43,12 +46,19 @@ class Config(BaseModel):
     show_intro: bool = False
     # 请求 DLsite API 前的等待秒数，用于礼貌限速
     sleep_interval: float = 3.0
+    # 订阅价格检查间隔（分钟），建议设置为 30 到 60 分钟
+    subscription_check_interval_minutes: int = 30
 
     @field_validator('sleep_interval')
     @classmethod
     def _clamp_sleep_interval(cls, v: float) -> float:
         """限速等待时间不允许为负。"""
         return max(v, 0.0)
+
+    @field_validator('subscription_check_interval_minutes')
+    @classmethod
+    def _clamp_subscription_check_interval(cls, v: int) -> int:
+        return max(v, 1)
 
 
 class DlsiteInfoPlugin(Star):
@@ -65,10 +75,122 @@ class DlsiteInfoPlugin(Star):
             locale=Locale.zh_cn,
             sleep_interval=self.config.sleep_interval,
         )
+        self.subscriptions = SubscriptionStore(
+            Path(__file__).with_name('subscriptions.db')
+        )
+        self._subscription_task: asyncio.Task[None] | None = None
+
+    async def initialize(self) -> None:
+        """Start subscription polling after persisted data has been loaded."""
+        self._subscription_task = asyncio.create_task(
+            self._subscription_polling_loop(),
+            name='dlsite-subscription-price-checker',
+        )
 
     async def terminate(self):
-        """插件停用/重载时，关闭爬虫持有的 HTTP 会话。"""
+        """Close background work and the scraper when this plugin stops."""
+        if self._subscription_task:
+            self._subscription_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._subscription_task
+        self.subscriptions.close()
         await self.scraper.close()
+
+    @staticmethod
+    def _normalize_rj_code(value: str) -> str | None:
+        code = value.strip().upper()
+        if code and not code.startswith('RJ'):
+            code = 'RJ' + code
+        match = Dlsite.RJCODE_PATTERN.fullmatch(code)
+        return match.group() if match else None
+
+    async def _fetch_subscription_metadata(self, product_id: str) -> dict[str, Any] | None:
+        """Fetch a subscribed work while keeping polling failures non-fatal."""
+        try:
+            return await self.scraper.scrape_metadata(product_id)
+        except (ValueError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+            logger.warning(f'[DLsite] Subscription check failed ({product_id}): {e}')
+        except Exception:
+            logger.exception(f'[DLsite] Unexpected subscription check failure ({product_id})')
+        return None
+
+    async def _subscription_polling_loop(self) -> None:
+        """Periodically check persisted subscriptions until the plugin stops."""
+        interval_seconds = self.config.subscription_check_interval_minutes * 60
+        while True:
+            try:
+                await self._check_subscriptions()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception('[DLsite] Subscription polling task failed')
+            await asyncio.sleep(interval_seconds)
+
+    async def _check_subscriptions(self) -> None:
+        """Notify each session when one of its works becomes cheaper."""
+        subscriptions = self.subscriptions.list_all()
+        metadata_cache: dict[str, dict[str, Any] | None] = {}
+
+        for subscription in subscriptions:
+            if subscription.product_id not in metadata_cache:
+                metadata_cache[subscription.product_id] = (
+                    await self._fetch_subscription_metadata(subscription.product_id)
+                )
+            metadata = metadata_cache[subscription.product_id]
+            if metadata is None:
+                continue
+
+            current_price = int(metadata.get('price_jpy') or 0)
+            original_price = int(metadata.get('official_price_jpy') or 0)
+            if original_price <= 0:
+                logger.warning(
+                    f'[DLsite] Missing official price for {subscription.product_id}'
+                )
+                continue
+            self.subscriptions.update_original_price(
+                subscription.session_id,
+                subscription.product_id,
+                original_price,
+            )
+            is_price_drop = current_price < original_price
+            if not is_price_drop:
+                self.subscriptions.update_last_checked_price(
+                    subscription.session_id,
+                    subscription.product_id,
+                    current_price,
+                )
+                continue
+
+            title = str(metadata.get('work_name') or subscription.product_title)
+            message = (
+                '📉 降价提醒！\n'
+                f'作品：{title}\n'
+                f'RJ号：{subscription.product_id}\n'
+                f'原价：{original_price:,} JPY\n'
+                f'当前价：{current_price:,} JPY / '
+                f'{float(metadata.get("price_cny") or 0):.2f} CNY'
+            )
+            try:
+                sent = await self.context.send_message(
+                    subscription.session_id,
+                    [Comp.Plain(message)],
+                )
+                if not sent:
+                    logger.warning(
+                        f'[DLsite] No platform found for price alert '
+                        f'({subscription.product_id})'
+                    )
+                    continue
+            except Exception:
+                logger.exception(
+                    f'[DLsite] Failed to send price alert ({subscription.product_id})'
+                )
+                continue
+            self.subscriptions.update_last_checked_price(
+                subscription.session_id,
+                subscription.product_id,
+                current_price,
+            )
 
     # ------------------------------------------------------------------
     # 封面图片下载
@@ -154,7 +276,12 @@ class DlsiteInfoPlugin(Star):
         if not event.is_at_or_wake_command:
             return False
         message = re.sub(r'\s+', ' ', event.get_message_str().strip()).lower()
-        return message == 'rj' or message.startswith('rj ')
+        return (
+            message == 'rj'
+            or message.startswith('rj ')
+            or message.startswith('rjsubscribe ')
+            or message.startswith('rjunsubscribe ')
+        )
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_rj_message(self, event: AstrMessageEvent):
@@ -184,3 +311,78 @@ class DlsiteInfoPlugin(Star):
         rj_code = match.group()
         async for result in self._handle_rj(event, rj_code):
             yield result
+
+    @filter.command('rjsubscribe')
+    async def rj_subscribe_command(self, event: AstrMessageEvent, rjcode: str = ''):
+        """Subscribe the current session to a work price drop."""
+        product_id = self._normalize_rj_code(rjcode)
+        if product_id is None:
+            yield event.plain_result('请输入合法的 RJ 号，例如：/rjsubscribe RJ01001576')
+            return
+
+        session_id = str(event.session)
+        if self.subscriptions.get(session_id, product_id):
+            yield event.plain_result('⚠️ 你已经订阅过该作')
+            return
+
+        metadata = await self._fetch_subscription_metadata(product_id)
+        if metadata is None:
+            yield event.plain_result(f'获取 {product_id} 的作品信息失败，请稍后重试。')
+            return
+
+        title = str(metadata.get('work_name') or product_id)
+        original_price = int(metadata.get('official_price_jpy') or 0)
+        current_price = int(metadata.get('price_jpy') or 0)
+        current_price_cny = float(metadata.get('price_cny') or 0)
+        if original_price <= 0:
+            yield event.plain_result(f'获取 {product_id} 的原价失败，请稍后重试。')
+            return
+        if not self.subscriptions.add(
+            session_id,
+            product_id,
+            title,
+            original_price,
+            current_price,
+        ):
+            yield event.plain_result('⚠️ 你已经订阅过该作')
+            return
+        yield event.plain_result(
+            f'✅ 已订阅《{title}》\n'
+            f'原价：{original_price:,} JPY\n'
+            f'当前价格：{current_price:,} JPY / {current_price_cny:.2f} CNY'
+        )
+
+    @filter.command('rjunsubscribe')
+    async def rj_unsubscribe_command(
+        self, event: AstrMessageEvent, rjcode: str = ''
+    ):
+        """Remove a work subscription from the current session only."""
+        product_id = self._normalize_rj_code(rjcode)
+        if product_id is None:
+            yield event.plain_result('请输入合法的 RJ 号，例如：/rjunsubscribe RJ01001576')
+            return
+
+        subscription = self.subscriptions.remove(str(event.session), product_id)
+        if subscription is None:
+            yield event.plain_result('⚠️ 你尚未订阅该作')
+            return
+        yield event.plain_result(f'❌ 已取消订阅《{subscription.product_title}》')
+
+    @filter.command('rjsubscriptions')
+    async def rj_subscriptions_command(self, event: AstrMessageEvent):
+        """List subscriptions belonging to the current session."""
+        subscriptions = self.subscriptions.list_for_session(str(event.session))
+        if not subscriptions:
+            yield event.plain_result('你还没有订阅作品。使用 /rjsubscribe RJ号 开始订阅。')
+            return
+
+        items = [
+            '📌 我的 DLsite 订阅：',
+            *(
+                f'《{subscription.product_title}》\n'
+                f'{subscription.product_id}｜原价 {subscription.original_price:,} JPY'
+                f'｜当前（上次检查）{subscription.last_checked_price:,} JPY'
+                for subscription in subscriptions
+            ),
+        ]
+        yield event.plain_result('\n\n'.join(items))
