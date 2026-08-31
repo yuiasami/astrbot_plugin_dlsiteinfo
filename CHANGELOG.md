@@ -6,6 +6,7 @@
 - 新增 `/rjsubscribe <RJ号>`、`/rjunsubscribe <RJ号>` 和 `/rjsubscriptions` 指令，支持按 AstrBot 会话隔离管理作品订阅
 - 新增 SQLite 持久化订阅表；插件重启后自动恢复订阅数据和价格检查任务
 - 新增可配置项 `subscription_check_interval_minutes`（默认 30 分钟），定时检查作品日元价格并向原会话发送降价提醒
+- 新增 `subscription_daily_alert_limit`（默认 1），限制每个会话的每个作品每天的降价提醒次数
 
 ### Changed
 - 降价判断改为以 DLsite 返回的 `official_price` 日元原价为基准；订阅和提醒消息同时显示 JPY、CNY 当前价格

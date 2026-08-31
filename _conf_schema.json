@@ -17,6 +17,12 @@
     "default": 30,
     "hint": "定时检查已订阅作品是否降价。建议设置为 30 至 60 分钟。"
   },
+  "subscription_daily_alert_limit": {
+    "description": "每个订阅每天最多提醒次数",
+    "type": "int",
+    "default": 1,
+    "hint": "同一会话中的同一作品每天最多发送的降价提醒次数。设为 0 可关闭降价提醒。"
+  },
   "show_maker": {
     "description": "显示社团",
     "type": "bool",

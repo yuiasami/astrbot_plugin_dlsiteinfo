@@ -16,6 +16,8 @@ class Subscription:
     original_price: int
     last_checked_price: int
     subscribe_time: str
+    alert_date: str
+    daily_alert_count: int
 
 
 class SubscriptionStore:
@@ -33,11 +35,32 @@ class SubscriptionStore:
                 subscribe_price INTEGER NOT NULL,
                 last_checked_price INTEGER NOT NULL,
                 subscribe_time TEXT NOT NULL,
+                alert_date TEXT NOT NULL DEFAULT '',
+                daily_alert_count INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (session_id, product_id)
             )
             """
         )
+        self._migrate_schema()
         self._connection.commit()
+
+    def _migrate_schema(self) -> None:
+        """Add rate-limit fields to databases created by earlier releases."""
+        columns = {
+            row["name"]
+            for row in self._connection.execute("PRAGMA table_info(subscriptions)")
+        }
+        if "alert_date" not in columns:
+            self._connection.execute(
+                "ALTER TABLE subscriptions ADD COLUMN alert_date TEXT NOT NULL DEFAULT ''"
+            )
+        if "daily_alert_count" not in columns:
+            self._connection.execute(
+                """
+                ALTER TABLE subscriptions
+                ADD COLUMN daily_alert_count INTEGER NOT NULL DEFAULT 0
+                """
+            )
 
     def close(self) -> None:
         self._connection.close()
@@ -84,7 +107,7 @@ class SubscriptionStore:
         row = self._connection.execute(
             """
             SELECT session_id, product_id, product_title, subscribe_price,
-                   last_checked_price, subscribe_time
+                   last_checked_price, subscribe_time, alert_date, daily_alert_count
             FROM subscriptions
             WHERE session_id = ? AND product_id = ?
             """,
@@ -96,7 +119,7 @@ class SubscriptionStore:
         rows = self._connection.execute(
             """
             SELECT session_id, product_id, product_title, subscribe_price,
-                   last_checked_price, subscribe_time
+                   last_checked_price, subscribe_time, alert_date, daily_alert_count
             FROM subscriptions
             WHERE session_id = ?
             ORDER BY subscribe_time DESC
@@ -109,7 +132,7 @@ class SubscriptionStore:
         rows = self._connection.execute(
             """
             SELECT session_id, product_id, product_title, subscribe_price,
-                   last_checked_price, subscribe_time
+                   last_checked_price, subscribe_time, alert_date, daily_alert_count
             FROM subscriptions
             ORDER BY subscribe_time ASC
             """
@@ -142,6 +165,33 @@ class SubscriptionStore:
         )
         self._connection.commit()
 
+    def can_send_alert(self, subscription: Subscription, daily_limit: int) -> bool:
+        """Return whether this subscription has remaining alerts today."""
+        if daily_limit <= 0:
+            return False
+        today = datetime.now().date().isoformat()
+        return (
+            subscription.alert_date != today
+            or subscription.daily_alert_count < daily_limit
+        )
+
+    def record_alert_sent(self, session_id: str, product_id: str) -> None:
+        """Increment the successfully sent alert count for the current day."""
+        today = datetime.now().date().isoformat()
+        self._connection.execute(
+            """
+            UPDATE subscriptions
+            SET alert_date = ?,
+                daily_alert_count = CASE
+                    WHEN alert_date = ? THEN daily_alert_count + 1
+                    ELSE 1
+                END
+            WHERE session_id = ? AND product_id = ?
+            """,
+            (today, today, session_id, product_id),
+        )
+        self._connection.commit()
+
     @staticmethod
     def _to_subscription(row: sqlite3.Row) -> Subscription:
         return Subscription(
@@ -151,4 +201,6 @@ class SubscriptionStore:
             original_price=row["subscribe_price"],
             last_checked_price=row["last_checked_price"],
             subscribe_time=row["subscribe_time"],
+            alert_date=row["alert_date"],
+            daily_alert_count=row["daily_alert_count"],
         )

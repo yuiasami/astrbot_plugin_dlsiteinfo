@@ -12,7 +12,7 @@ from pydantic import BaseModel, field_validator
 
 import astrbot.api.message_components as Comp
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star
 
 from .dlsite_scraper import Dlsite, Locale, Scraper
@@ -48,6 +48,8 @@ class Config(BaseModel):
     sleep_interval: float = 3.0
     # 订阅价格检查间隔（分钟），建议设置为 30 到 60 分钟
     subscription_check_interval_minutes: int = 30
+    # 每个订阅每天最多发送的降价提醒次数，0 表示关闭提醒
+    subscription_daily_alert_limit: int = 1
 
     @field_validator('sleep_interval')
     @classmethod
@@ -59,6 +61,11 @@ class Config(BaseModel):
     @classmethod
     def _clamp_subscription_check_interval(cls, v: int) -> int:
         return max(v, 1)
+
+    @field_validator('subscription_daily_alert_limit')
+    @classmethod
+    def _clamp_subscription_daily_alert_limit(cls, v: int) -> int:
+        return max(v, 0)
 
 
 class DlsiteInfoPlugin(Star):
@@ -160,6 +167,16 @@ class DlsiteInfoPlugin(Star):
                     current_price,
                 )
                 continue
+            if not self.subscriptions.can_send_alert(
+                subscription,
+                self.config.subscription_daily_alert_limit,
+            ):
+                self.subscriptions.update_last_checked_price(
+                    subscription.session_id,
+                    subscription.product_id,
+                    current_price,
+                )
+                continue
 
             title = str(metadata.get('work_name') or subscription.product_title)
             message = (
@@ -173,7 +190,7 @@ class DlsiteInfoPlugin(Star):
             try:
                 sent = await self.context.send_message(
                     subscription.session_id,
-                    [Comp.Plain(message)],
+                    MessageChain(chain=[Comp.Plain(message)]),
                 )
                 if not sent:
                     logger.warning(
@@ -190,6 +207,10 @@ class DlsiteInfoPlugin(Star):
                 subscription.session_id,
                 subscription.product_id,
                 current_price,
+            )
+            self.subscriptions.record_alert_sent(
+                subscription.session_id,
+                subscription.product_id,
             )
 
     # ------------------------------------------------------------------

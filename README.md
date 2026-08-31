@@ -32,6 +32,7 @@ pydantic>=2.12.5
 | `r18_show_cover` | bool | false | R18 作品是否发送封面图片 |
 | `sleep_interval` | float | 3 | 每次请求 DLsite API 前的等待秒数（礼貌限速，设为 0 可关闭） |
 | `subscription_check_interval_minutes` | int | 30 | 订阅价格检查间隔（分钟），建议设置为 30 至 60 分钟 |
+| `subscription_daily_alert_limit` | int | 1 | 每个会话的每个作品每天最多提醒次数；设为 0 可关闭提醒 |
 | `show_maker` / `show_work_type` / `show_release_date` / `show_series` / `show_age` / `show_tags` / `show_cvs` / `show_rating` / `show_price` | bool | true | 常用字段显示开关 |
 | `show_scenario` / `show_illust` / `show_file_format` / `show_file_size` / `show_rank` / `show_options` / `show_intro` | bool | false | 进阶字段显示开关 |
 
@@ -69,7 +70,7 @@ RJ01001576 这个怎么样？
 /rjsubscriptions             # 查看当前会话的订阅列表
 ```
 
-当最新价格低于 DLsite 返回的 `official_price` 原价时，机器人会向订阅时的原会话发送降价提醒。订阅和提醒消息会同时展示当前 JPY 与 CNY 价格；列表中的“当前”价格为上次定时检查到的 JPY 缓存价格。
+当最新价格低于 DLsite 返回的 `official_price` 原价时，机器人会向订阅时的原会话发送降价提醒。默认同一会话中的同一作品每天仅提醒一次，可通过 `subscription_daily_alert_limit` 调整或设为 `0` 关闭提醒。订阅和提醒消息会同时展示当前 JPY 与 CNY 价格；列表中的“当前”价格为上次定时检查到的 JPY 缓存价格。
 
 ## 文件结构
 
